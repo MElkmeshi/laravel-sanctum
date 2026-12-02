@@ -1,0 +1,121 @@
+//! The `PersonalAccessToken` model.
+
+use laravel::model::{Model, model};
+use laravel::time::Timestamp;
+use serde::Serializer;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use crate::abilities::HasAbilities;
+
+/// A row of the `personal_access_tokens` table: an API token issued to a tokenable model, such as
+/// the application's `User`.
+///
+/// The `token` column holds the SHA-256 hash of the token, never the plain-text token, and the
+/// model leaves it out when serialized, as `$hidden` does in Sanctum.
+#[model]
+pub struct PersonalAccessToken {
+    pub id: i64,
+    /// The morph name of the model the token belongs to, such as `user`.
+    pub tokenable_type: String,
+    pub tokenable_id: i64,
+    pub name: String,
+    /// The SHA-256 hash of the plain-text token, in hex.
+    #[serde(skip_serializing)]
+    pub token: String,
+    /// The token's abilities as a JSON array, such as `["*"]`. Read them with
+    /// [`ability_list`](Self::ability_list).
+    #[serde(serialize_with = "serialize_abilities")]
+    pub abilities: Option<String>,
+    pub last_used_at: Option<Timestamp>,
+    pub expires_at: Option<Timestamp>,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
+}
+
+impl PersonalAccessToken {
+    /// Finds the token matching the given plain-text token: either `{id}|{token}`, as
+    /// `create_token` returns it, or a bare token, which is looked up by its hash.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database query fails.
+    pub async fn find_token(token: &str) -> laravel::Result<Option<Self>> {
+        let Some((id, token)) = token.split_once('|') else {
+            return Self::query().filter(Self::token.eq(hash(token))).first().await;
+        };
+
+        // An ID that isn't a number can't match a row...
+        let Ok(id) = id.parse::<i64>() else {
+            return Ok(None);
+        };
+
+        let Some(instance) = Self::query().filter(Self::id.eq(id)).first().await? else {
+            return Ok(None);
+        };
+
+        let matches: bool = instance.token.as_bytes().ct_eq(hash(token).as_bytes()).into();
+
+        Ok(matches.then_some(instance))
+    }
+
+    /// The token's abilities, decoded from the `abilities` column. A missing or invalid column
+    /// has no abilities.
+    pub fn ability_list(&self) -> Vec<String> {
+        decode_abilities(self.abilities.as_deref())
+    }
+
+    /// Loads the tokenable model this token belongs to.
+    ///
+    /// Returns `None` when the token belongs to another model type, or when the tokenable row no
+    /// longer exists.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database query fails.
+    pub async fn tokenable<U: Model<Key = i64>>(&self) -> laravel::Result<Option<U>> {
+        if self.tokenable_type != U::META.morph {
+            return Ok(None);
+        }
+
+        laravel::model::__query::<U>().find(self.tokenable_id).await
+    }
+}
+
+impl HasAbilities for PersonalAccessToken {
+    /// Whether the token has the ability, or the `*` ability.
+    fn can(&self, ability: &str) -> bool {
+        let abilities = self.ability_list();
+
+        abilities
+            .iter()
+            .any(|candidate| candidate == "*" || candidate == ability)
+    }
+}
+
+/// The SHA-256 hash of `token`, in hex, as `hash('sha256', $token)` returns it.
+pub(crate) fn hash(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+/// The abilities in the `abilities` column.
+pub(crate) fn decode_abilities(column: Option<&str>) -> Vec<String> {
+    column
+        .and_then(|json| serde_json::from_str::<Vec<String>>(json).ok())
+        .unwrap_or_default()
+}
+
+/// The `abilities` column as JSON, as the `json` cast does in Sanctum.
+pub(crate) fn encode_abilities<S: AsRef<str>>(abilities: &[S]) -> String {
+    let abilities: Vec<&str> = abilities.iter().map(AsRef::as_ref).collect();
+
+    serde_json::to_string(&abilities).unwrap_or_else(|_| "[]".to_owned())
+}
+
+/// Serializes the `abilities` column as the array it holds.
+fn serialize_abilities<S: Serializer>(abilities: &Option<String>, serializer: S) -> Result<S::Ok, S::Error> {
+    match abilities {
+        Some(json) => serializer.collect_seq(decode_abilities(Some(json))),
+        None => serializer.serialize_none(),
+    }
+}
