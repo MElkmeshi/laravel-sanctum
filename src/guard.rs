@@ -52,9 +52,17 @@ pub struct Guard<U> {
 }
 
 impl<U> Guard<U> {
-    /// The guard.
-    pub(crate) fn new() -> Self {
+    /// The guard. Call its [`RequestGuard::user`] to authenticate a request on a route without
+    /// [`authenticate`], or use [`user`].
+    #[must_use]
+    pub fn new() -> Self {
         Self { marker: PhantomData }
+    }
+}
+
+impl<U> Default for Guard<U> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -196,6 +204,31 @@ fn is_valid_access_token(
         Some(authenticate) => authenticate(token, is_valid),
         None => is_valid,
     }
+}
+
+/// The `U` that the `sanctum` guard authenticates the request as, or `None` for a guest:
+/// `$request->user('sanctum')`.
+///
+/// Unlike [`authenticate`], it lets guests through, so a public route can still tell who is
+/// asking. It runs the whole guard: the session, then the token's expiration, the
+/// authentication callback, the [`TokenAuthenticated`] event, `last_used_at`, and the user's
+/// [current access token](HasApiTokens::current_access_token). Each call runs the guard again, so
+/// call it once per request, and use `request.user()` on routes that [`authenticate`] protects.
+///
+/// ```ignore
+/// route.get("/posts", async |request: Request| -> laravel::Result<Json<Vec<Post>>> {
+///     let user = laravel_sanctum::user::<User>(&request).await?;
+///
+///     Ok(Json(posts::visible_to(user.as_ref()).await?))
+/// });
+/// ```
+///
+/// # Errors
+///
+/// Fails when the application didn't register [`SanctumServiceProvider`](crate::SanctumServiceProvider),
+/// or when a database query fails.
+pub async fn user<U: HasApiTokens + Authenticatable>(request: &Request) -> laravel::Result<Option<U>> {
+    Guard::<U>::new().user(request).await
 }
 
 /// The middleware that lets through only requests that the `sanctum` guard authenticates as a

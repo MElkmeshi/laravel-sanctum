@@ -80,6 +80,18 @@ pub async fn token_abilities(request: Request) -> laravel::Result<Json<serde_jso
     })))
 }
 
+/// The user the `sanctum` guard finds on a route without its middleware, with its current token's
+/// abilities, or `null` for a guest.
+pub async fn optional_user(request: Request) -> laravel::Result<Json<serde_json::Value>> {
+    let user: Option<User> = laravel_sanctum::user(&request).await?;
+
+    Ok(Json(json!({
+        "email": user.as_ref().map(|user| user.email.clone()),
+        "can_foo": user.as_ref().is_some_and(|user| user.token_can("foo")),
+        "can_bar": user.as_ref().is_some_and(|user| user.token_can("bar")),
+    })))
+}
+
 pub async fn bar() -> &'static str {
     "bar"
 }
@@ -167,6 +179,8 @@ pub fn configure_with(provider: SanctumServiceProvider) -> ApplicationBuilder {
                         .get("/any-scope", bar)
                         .middleware(CheckForAnyScope::new(["admin", "footest"]));
                 });
+
+                route.get("/optional", optional_user);
 
                 route.get("/frontend", async |request: Request| {
                     EnsureFrontendRequestsAreStateful::from_frontend(&request).to_string()
