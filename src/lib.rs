@@ -19,7 +19,7 @@ pub use abilities::{AccessToken, HasAbilities, TransientToken};
 pub use config::SanctumConfig;
 pub use console::{prune_expired, publish};
 pub use errors::{MissingAbility, MissingScope, Unauthenticated};
-pub use guard::{Guard, authenticate};
+pub use guard::{Guard, authenticate, user};
 pub use has_api_tokens::{HasApiTokens, NewAccessToken, PendingToken};
 pub use http::{
     CheckAbilities, CheckForAnyAbility, CheckForAnyScope, CheckScopes, EnsureFrontendRequestsAreStateful, csrf_cookie,
